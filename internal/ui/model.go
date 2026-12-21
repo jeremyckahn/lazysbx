@@ -64,8 +64,12 @@ type Model struct {
 	visible   []int // indices into sandboxes after filtering
 	cursor    int
 	selected  string // name of the selected sandbox, kept across refreshes
-	loaded    bool
-	listErr   error
+	// pendingSelect is a sandbox to select as soon as it appears in the list
+	// (e.g. one that is being created).
+	pendingSelect string
+	lists         *listState
+	loaded        bool
+	listErr       error
 
 	filter      textinput.Model
 	filtering   bool
@@ -118,12 +122,24 @@ func New(client sbx.Client, opts Options) Model {
 		detail:  viewport.New(0, 0),
 		spinner: sp,
 		busy:    map[string]bool{},
+		lists:   &listState{},
 	}
 }
+
+// listState orders `sbx ls` requests so that a slow, older response can never
+// overwrite a newer one, and so that ticks don't pile up requests. It is a
+// pointer so that Init (value receiver) can update it too.
+type listState struct {
+	requested int // seq of the newest request sent
+	applied   int // seq of the newest response applied
+}
+
+func (l *listState) inFlight() bool { return l.requested > l.applied }
 
 // ---- messages ----
 
 type listMsg struct {
+	seq       int
 	sandboxes []sbx.Sandbox
 	err       error
 	cloud     bool
@@ -139,9 +155,9 @@ type versionMsg string
 type tickMsg time.Time
 
 type opDoneMsg struct {
-	desc string
-	name string
-	err  error
+	desc  string
+	names []string // sandboxes the operation marked busy
+	err   error
 }
 
 type execDoneMsg struct{ err error }
@@ -155,11 +171,13 @@ const cmdTimeout = 60 * time.Second
 
 func (m Model) fetchList() tea.Cmd {
 	c := m.client
+	m.lists.requested++
+	seq := m.lists.requested
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		sbs, err := c.List(ctx)
-		return listMsg{sandboxes: sbs, err: err, cloud: c.Cloud()}
+		return listMsg{seq: seq, sandboxes: sbs, err: err, cloud: c.Cloud()}
 	}
 }
 
@@ -264,13 +282,16 @@ func summary(sb sbx.Sandbox) string {
 	}, "\n") + "\n"
 }
 
-func (m *Model) runOp(desc, name string, fn func(ctx context.Context) error) tea.Cmd {
-	m.busy[name] = true
+// runOp marks names busy and runs fn in the background.
+func (m *Model) runOp(desc string, names []string, fn func(ctx context.Context) error) tea.Cmd {
+	for _, n := range names {
+		m.busy[n] = true
+	}
 	m.setStatus(desc + "…")
 	return tea.Batch(m.spinner.Tick, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
 		defer cancel()
-		return opDoneMsg{desc: desc, name: name, err: fn(ctx)}
+		return opDoneMsg{desc: desc, names: names, err: fn(ctx)}
 	})
 }
 
@@ -301,10 +322,18 @@ func (m *Model) applyFilter() {
 			m.visible = append(m.visible, i)
 		}
 	}
-	// Keep the selection on the same sandbox if it is still visible.
+	// Keep the selection on the same sandbox if it is still visible, or move
+	// it to a pending one once that shows up.
 	m.cursor = min(m.cursor, max(0, len(m.visible)-1))
+	want := m.selected
+	for _, idx := range m.visible {
+		if m.pendingSelect != "" && m.sandboxes[idx].Name == m.pendingSelect {
+			want, m.pendingSelect = m.pendingSelect, ""
+			break
+		}
+	}
 	for i, idx := range m.visible {
-		if m.sandboxes[idx].Name == m.selected {
+		if m.sandboxes[idx].Name == want {
 			m.cursor = i
 			break
 		}
@@ -340,6 +369,7 @@ func (m *Model) moveCursor(delta int) tea.Cmd {
 		return nil
 	}
 	m.cursor = max(0, min(len(m.visible)-1, m.cursor+delta))
+	m.pendingSelect = "" // the user picked something themselves
 	return m.selectionChanged()
 }
 
@@ -355,6 +385,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.cloud != m.client.Cloud() {
 			return m, nil // stale result from before a local/cloud switch
 		}
+		if msg.seq < m.lists.applied {
+			return m, nil // an older request that finished after a newer one
+		}
+		m.lists.applied = msg.seq
 		m.loaded = true
 		m.listErr = msg.err
 		if msg.err == nil {
@@ -376,7 +410,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tickMsg:
-		cmds := []tea.Cmd{m.fetchList(), tick(m.opts.RefreshInterval)}
+		cmds := []tea.Cmd{tick(m.opts.RefreshInterval)}
+		if m.lists.inFlight() {
+			return m, tea.Batch(cmds...) // the last refresh hasn't come back yet
+		}
+		cmds = append(cmds, m.fetchList())
 		if m.detailKey != "" && m.tab != tabInfo {
 			cmds = append(cmds, m.fetchDetail())
 		}
@@ -391,8 +429,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case opDoneMsg:
-		delete(m.busy, msg.name)
+		for _, n := range msg.names {
+			delete(m.busy, n)
+		}
 		if msg.err != nil {
+			m.pendingSelect = "" // a failed create won't show up
 			m.setStatus("")
 			m.showError(msg.err.Error())
 		} else {
@@ -402,11 +443,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.fetchList()
 
 	case selectMsg:
-		m.selected = string(msg)
+		m.pendingSelect = string(msg)
 		return m, nil
 
 	case startOpMsg:
-		return m, m.runOp(msg.desc, msg.name, msg.fn)
+		return m, m.runOp(msg.desc, msg.names, msg.fn)
 
 	case execDoneMsg:
 		if msg.err != nil {

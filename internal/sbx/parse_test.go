@@ -35,6 +35,16 @@ func TestParseListJSON(t *testing.T) {
 			[]Sandbox{{Name: "a", Status: "running"}, {Name: "b", Status: "stopped"}},
 		},
 		{
+			"wrapper skips empty non-sandbox arrays",
+			`{"errors":[],"sandboxes":[{"name":"a"}]}`,
+			[]Sandbox{{Name: "a"}},
+		},
+		{
+			"single object with a nested object field",
+			`{"name":"solo","agent":{"name":"claude"},"status":"running"}`,
+			[]Sandbox{{Name: "solo", Agent: "claude", Status: "running"}},
+		},
+		{
 			"map keyed by name",
 			`{"alpha":{"agent":"shell","status":"running"}}`,
 			[]Sandbox{{Name: "alpha", Agent: "shell", Status: "running"}},

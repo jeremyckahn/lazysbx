@@ -251,7 +251,7 @@ func TestTabsAndHelp(t *testing.T) {
 
 func TestErrorsAreShown(t *testing.T) {
 	m, _ := setup(t, sample...)
-	m = send(t, m, opDoneMsg{desc: "x", name: "alpha", err: errTest("kaboom")})
+	m = send(t, m, opDoneMsg{desc: "x", names: []string{"alpha"}, err: errTest("kaboom")})
 	if m.modal != modalError || !strings.Contains(screen(m), "kaboom") {
 		t.Fatal("expected error modal")
 	}
@@ -282,5 +282,67 @@ func TestBatchedRunesAreSplit(t *testing.T) {
 	m = send(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("jj")})
 	if sb, _ := m.current(); sb.Name != "gamma" {
 		t.Fatalf("selected %q, want gamma", sb.Name)
+	}
+}
+
+func TestPruneMarksAllBusy(t *testing.T) {
+	m, _ := setup(t, sample...)
+	m.confirmPrune()
+	next, _ := m.Update(m.confirmCmd())
+	m = next.(Model)
+	if !m.busy["beta"] || !m.busy["gamma"] || m.busy["alpha"] {
+		t.Fatalf("busy = %v", m.busy)
+	}
+	// While the rm runs, a second prune has nothing left to offer.
+	m.modal = modalNone
+	m.confirmCmd = nil
+	m.confirmPrune()
+	if m.confirmCmd != nil {
+		t.Error("busy sandboxes were offered for removal again")
+	}
+}
+
+func TestOlderListResponseIgnored(t *testing.T) {
+	m, _ := setup(t, sample...)
+	m.fetchList()
+	m.fetchList()
+	newer, older := m.lists.requested, m.lists.requested-1
+	m = send(t, m, listMsg{seq: newer, sandboxes: sample[:1]})
+	m = send(t, m, listMsg{seq: older, sandboxes: sample})
+	if len(m.sandboxes) != 1 {
+		t.Fatalf("older response overwrote newer one: %d sandboxes", len(m.sandboxes))
+	}
+}
+
+func TestTickSkipsWhileListInFlight(t *testing.T) {
+	m, _ := setup(t, sample...)
+	m.fetchList() // never answered
+	before := m.lists.requested
+	next, _ := m.Update(tickMsg(time.Now()))
+	if got := next.(Model).lists.requested; got != before {
+		t.Errorf("tick started another list request while one was in flight")
+	}
+}
+
+func TestPendingSelectionSurvivesRefresh(t *testing.T) {
+	m, _ := setup(t, sample...)
+	m = send(t, m, selectMsg("delta"))
+	m.fetchList()
+	m = send(t, m, listMsg{seq: m.lists.requested, sandboxes: sample})
+	m.fetchList()
+	withDelta := append(append([]sbx.Sandbox{}, sample...), sbx.Sandbox{Name: "delta", Status: "running"})
+	m = send(t, m, listMsg{seq: m.lists.requested, sandboxes: withDelta})
+	if sb, _ := m.current(); sb.Name != "delta" {
+		t.Errorf("selected %q, want delta", sb.Name)
+	}
+}
+
+func TestListErrorShownWithStaleList(t *testing.T) {
+	m, _ := setup(t, sample...)
+	m.fetchList()
+	m = send(t, m, listMsg{seq: m.lists.requested, err: errTest("daemon down")})
+	s := screen(m)
+	if !strings.Contains(s, "refresh failed") || !strings.Contains(s, "alpha") {
+		t.Errorf("expected stale list with error marker:\n%s", s)
 	}
 }

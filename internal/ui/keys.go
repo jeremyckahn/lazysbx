@@ -188,15 +188,15 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.ExecProcess(c.ShellCmd(name), func(err error) tea.Msg { return execDoneMsg{err} })
 	case "s":
 		if sb.Running() {
-			return m, m.runOp("Stopping "+name, name, func(ctx context.Context) error { return c.Stop(ctx, name) })
+			return m, m.runOp("Stopping "+name, []string{name}, func(ctx context.Context) error { return c.Stop(ctx, name) })
 		}
-		return m, m.runOp("Starting "+name, name, func(ctx context.Context) error { return c.Start(ctx, name) })
+		return m, m.runOp("Starting "+name, []string{name}, func(ctx context.Context) error { return c.Start(ctx, name) })
 	case "S":
-		return m, m.runOp("Starting "+name, name, func(ctx context.Context) error { return c.Start(ctx, name) })
+		return m, m.runOp("Starting "+name, []string{name}, func(ctx context.Context) error { return c.Start(ctx, name) })
 	case "d":
 		m.modal = modalConfirm
 		m.confirmMsg = fmt.Sprintf("Remove sandbox %s?\nThis cannot be undone.", keyStyle.Render(name))
-		m.confirmCmd = m.deferBusy(name, "Removing "+name, func(ctx context.Context) error { return c.Remove(ctx, name) })
+		m.confirmCmd = m.deferBusy([]string{name}, "Removing "+name, func(ctx context.Context) error { return c.Remove(ctx, name) })
 		return m, nil
 	case "p":
 		return m, m.openPortForm(name, true)
@@ -206,17 +206,18 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// deferBusy is like runOp, but marks the sandbox busy only when the returned
+// deferBusy is like runOp, but marks the sandboxes busy only when the returned
 // command actually runs (e.g. after a confirmation).
-func (m *Model) deferBusy(name, desc string, fn func(ctx context.Context) error) tea.Cmd {
+func (m *Model) deferBusy(names []string, desc string, fn func(ctx context.Context) error) tea.Cmd {
 	return func() tea.Msg {
-		return startOpMsg{name: name, desc: desc, fn: fn}
+		return startOpMsg{names: names, desc: desc, fn: fn}
 	}
 }
 
 type startOpMsg struct {
-	name, desc string
-	fn         func(ctx context.Context) error
+	names []string
+	desc  string
+	fn    func(ctx context.Context) error
 }
 
 func (m *Model) confirmPrune() tea.Cmd {
@@ -233,7 +234,7 @@ func (m *Model) confirmPrune() tea.Cmd {
 	c := m.client
 	m.modal = modalConfirm
 	m.confirmMsg = fmt.Sprintf("Remove %d stopped sandbox(es)?\n\n  %s", len(stopped), strings.Join(stopped, "\n  "))
-	m.confirmCmd = m.deferBusy("\x00prune", "Removing stopped sandboxes", func(ctx context.Context) error {
+	m.confirmCmd = m.deferBusy(stopped, "Removing stopped sandboxes", func(ctx context.Context) error {
 		return c.Remove(ctx, stopped...)
 	})
 	return nil
@@ -273,14 +274,14 @@ func (m *Model) openCreateForm() tea.Cmd {
 			opts := sbx.CreateOptions{Agent: strings.TrimSpace(v[0]), Name: strings.TrimSpace(v[1]), Paths: strings.Fields(v[2])}
 			if opts.Agent == "" {
 				return func() tea.Msg {
-					return opDoneMsg{desc: "Create", name: "\x00create", err: fmt.Errorf("an agent is required")}
+					return opDoneMsg{desc: "Create", err: fmt.Errorf("an agent is required")}
 				}
 			}
 			label := opts.Name
 			if label == "" {
 				label = opts.Agent
 			}
-			op := m.deferBusy("\x00create", "Creating "+label, func(ctx context.Context) error { return c.Create(ctx, opts) })
+			op := m.deferBusy([]string{"\x00create"}, "Creating "+label, func(ctx context.Context) error { return c.Create(ctx, opts) })
 			if opts.Name == "" {
 				return op
 			}
@@ -304,7 +305,7 @@ func (m *Model) openPortForm(name string, publish bool) tea.Cmd {
 			if spec == "" {
 				return nil
 			}
-			return m.deferBusy(name, fmt.Sprintf("%s %s on %s", verb, spec, name), func(ctx context.Context) error {
+			return m.deferBusy([]string{name}, fmt.Sprintf("%s %s on %s", verb, spec, name), func(ctx context.Context) error {
 				if publish {
 					return c.PublishPort(ctx, name, spec)
 				}

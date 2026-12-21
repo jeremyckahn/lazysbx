@@ -23,6 +23,7 @@ var (
 	portKeys      = []string{"ports", "published_ports", "publishedports", "port"}
 	workspaceKeys = []string{"workspace", "workspaces", "path", "paths", "workdir", "mounts"}
 	createdKeys   = []string{"created", "created_at", "createdat", "creation_time", "age"}
+	wrapperKeys   = []string{"sandboxes", "items", "data", "results"}
 )
 
 // now is overridable in tests.
@@ -68,15 +69,32 @@ func decodeObjects(data []byte) ([]map[string]any, error) {
 	case []any:
 		return mapsOf(t), nil
 	case map[string]any:
-		// Wrapper object: find the first array of objects.
+		// A single sandbox object.
+		if _, ok := lookup(t, nameKeys).(string); ok {
+			return []map[string]any{t}, nil
+		}
+		// Wrapper object: prefer a well-known key, then the first array that
+		// actually holds objects (so e.g. an empty "errors" list is skipped).
 		keys := make([]string, 0, len(t))
 		for k := range t {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
+		for _, want := range wrapperKeys {
+			for _, k := range keys {
+				if normKey(k) != want {
+					continue
+				}
+				if arr, ok := t[k].([]any); ok {
+					return mapsOf(arr), nil
+				}
+			}
+		}
 		for _, k := range keys {
 			if arr, ok := t[k].([]any); ok {
-				return mapsOf(arr), nil
+				if objs := mapsOf(arr); len(objs) > 0 {
+					return objs, nil
+				}
 			}
 		}
 		// Or a map of name -> object.
@@ -91,10 +109,6 @@ func decodeObjects(data []byte) ([]map[string]any, error) {
 		}
 		if len(objs) > 0 {
 			return objs, nil
-		}
-		// A single sandbox object.
-		if lookup(t, nameKeys) != nil {
-			return []map[string]any{t}, nil
 		}
 		return []map[string]any{}, nil
 	}

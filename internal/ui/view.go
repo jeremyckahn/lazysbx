@@ -154,7 +154,12 @@ func (m Model) viewList(w, h int) string {
 			lines = append(lines, " "+dot+" "+fit(sb.Name, nameW)+" "+mutedStyle.Render(fit(sb.Agent, agentW))+" "+st.Render(status))
 		}
 	}
-	return panel(ts.Render(title), strings.Join(lines, "\n"), w, h, focused)
+	rendered := ts.Render(title)
+	if m.listErr != nil && len(m.sandboxes) > 0 {
+		// Keep showing the last good list, but make clear it may be stale.
+		rendered += errStyle.Render(" ⚠ refresh failed")
+	}
+	return panel(rendered, strings.Join(lines, "\n"), w, h, focused)
 }
 
 func (m Model) viewDetail(w, h int) string {
