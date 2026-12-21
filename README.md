@@ -4,7 +4,7 @@ A [lazygit](https://github.com/jesseduffield/lazygit)/[lazydocker](https://githu
 
 List, start, stop, attach to, shell into, create and remove sandboxes, manage published ports, and watch network policy logs without remembering any `sbx` flags.
 
-<!-- screenshot -->
+![lazysbx showing the sandbox list and the details of the selected sandbox](docs/screenshot.png)
 
 ## Install
 
